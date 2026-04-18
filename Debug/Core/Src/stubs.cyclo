@@ -1,0 +1,7 @@
+../Core/Src/stubs.c:2:6:_exit	1
+../Core/Src/stubs.c:3:5:_close	1
+../Core/Src/stubs.c:4:5:_fstat	1
+../Core/Src/stubs.c:5:5:_isatty	1
+../Core/Src/stubs.c:6:5:_lseek	1
+../Core/Src/stubs.c:7:5:_read	1
+../Core/Src/stubs.c:8:5:_write	1

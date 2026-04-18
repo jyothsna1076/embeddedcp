@@ -1,0 +1,13 @@
+../X-CUBE-AI/App/deep.c:1178:9:deep_configure_activations	2
+../X-CUBE-AI/App/deep.c:1251:9:deep_configure_weights	2
+../X-CUBE-AI/App/deep.c:1320:9:ai_deep_get_info	4
+../X-CUBE-AI/App/deep.c:1367:9:ai_deep_get_report	4
+../X-CUBE-AI/App/deep.c:1414:10:ai_deep_get_error	1
+../X-CUBE-AI/App/deep.c:1421:10:ai_deep_create	1
+../X-CUBE-AI/App/deep.c:1432:10:ai_deep_create_and_init	8
+../X-CUBE-AI/App/deep.c:1467:12:ai_deep_inputs_get	2
+../X-CUBE-AI/App/deep.c:1478:12:ai_deep_outputs_get	2
+../X-CUBE-AI/App/deep.c:1489:11:ai_deep_destroy	1
+../X-CUBE-AI/App/deep.c:1496:9:ai_deep_init	2
+../X-CUBE-AI/App/deep.c:1513:8:ai_deep_run	1
+../X-CUBE-AI/App/deep.c:1521:8:ai_deep_forward	1
