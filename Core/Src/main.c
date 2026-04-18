@@ -2,39 +2,147 @@
 #include "ai_platform.h"
 #include "deep.h"
 #include "deep_data.h"
+#include <stdio.h>
+
+/* -------------------------------------------------------------------------- */
+/* External Data & Model Constants                                            */
+/* -------------------------------------------------------------------------- */
 extern const uint8_t test_image_data[];
-// ---------------- Manual Definitions (If deep_data.h is incomplete) ----------------
+
 #define AI_DEEP_DATA_INPUT_SIZE         (96 * 96 * 3)
 #define AI_DEEP_DATA_OUTPUT_SIZE        1
-// -----------------------------------------------------------------------------------
 
-// Dummy input image: all pixels set to 0.5 (normalized RGB)
-AI_ALIGNED(4) static uint8_t input_data[AI_DEEP_DATA_INPUT_SIZE] = { [0 ... (AI_DEEP_DATA_INPUT_SIZE - 1)] = 50 };
+/* Register-level LCD Definitions */
+#define LCD_ADDR 0x4E
+#define BL       0x08
+#define EN       0x04
+#define RS       0x01
 
-//#define AI_DEEP_DATA_INPUT_SIZE (96 * 96 * 3)
-// AI output buffer
-AI_ALIGNED(4) static uint8_t output_data[AI_DEEP_DATA_OUTPUT_SIZE];
+/* -------------------------------------------------------------------------- */
+/* Memory Alignment & Buffers                                                 */
+/* -------------------------------------------------------------------------- */
+AI_ALIGNED(4)
+static uint8_t output_data[AI_DEEP_DATA_OUTPUT_SIZE];
 
-// AI instance and buffers
+AI_ALIGNED(4)
+static ai_u8 activations[AI_DEEP_DATA_ACTIVATIONS_SIZE];
+
 static ai_handle deep_model = AI_HANDLE_NULL;
-AI_ALIGNED(4) static ai_u8 activations[AI_DEEP_DATA_ACTIVATIONS_SIZE];
-
 static ai_buffer *ai_input;
 static ai_buffer *ai_output;
 
-// Function prototypes
-void SystemClock_Config(void);
-static void MX_GPIO_Init(void);
-void Error_Handler(void);
+/* -------------------------------------------------------------------------- */
+/* I2C & LCD Driver Logic (Register Level)                                    */
+/* -------------------------------------------------------------------------- */
 
-int main(void)
-{
+void delay_ms(int ms) {
+    for (int i = 0; i < ms * 4000; i++);
+}
+
+void I2C1_Init(void) {
+    RCC->AHB1ENR |= (1 << 1);  // Enable GPIOB Clock
+    RCC->APB1ENR |= (1 << 21); // Enable I2C1 Clock
+
+    // Configure PB8 (SCL) and PB9 (SDA) as Alternate Function
+    GPIOB->MODER &= ~((3<<16) | (3<<18));
+    GPIOB->MODER |=  (2<<16) | (2<<18);
+
+    // Set AF4 for I2C1
+    GPIOB->AFR[1] |= (4<<0) | (4<<4);
+
+    // Output open-drain, pull-up
+    GPIOB->OTYPER |= (1<<8) | (1<<9);
+    GPIOB->PUPDR  |= (1<<16) | (1<<18);
+
+    // Reset I2C1
+    I2C1->CR1 |= (1<<15);
+    I2C1->CR1 &= ~(1<<15);
+
+    I2C1->CR2 = 16;   // 16 MHz
+    I2C1->CCR = 80;   // Standard Mode
+    I2C1->TRISE = 17;
+    I2C1->CR1 |= 1;   // Enable Peripheral
+}
+
+void I2C1_Write(uint8_t addr, uint8_t data) {
+    I2C1->CR1 |= (1<<8);              // Start
+    while (!(I2C1->SR1 & 1));
+
+    I2C1->DR = addr;                  // Send Address
+    while (!(I2C1->SR1 & (1<<1)));
+    (void)I2C1->SR2;                  // Clear ADDR flag
+
+    I2C1->DR = data;                  // Send Data
+    while (!(I2C1->SR1 & (1<<7)));
+
+    I2C1->CR1 |= (1<<9);              // Stop
+}
+
+void lcd_send_nibble(uint8_t data) {
+    I2C1_Write(LCD_ADDR, data | EN | BL);
+    delay_ms(2);
+    I2C1_Write(LCD_ADDR, (data & ~EN) | BL);
+    delay_ms(2);
+}
+
+void lcd_send_cmd(uint8_t cmd) {
+    lcd_send_nibble(cmd & 0xF0);
+    lcd_send_nibble((cmd << 4) & 0xF0);
+}
+
+void lcd_send_data(uint8_t data) {
+    lcd_send_nibble((data & 0xF0) | RS);
+    lcd_send_nibble(((data << 4) & 0xF0) | RS);
+}
+
+void lcd_init(void) {
+    delay_ms(50);
+    lcd_send_nibble(0x30); delay_ms(5);
+    lcd_send_nibble(0x30); delay_ms(5);
+    lcd_send_nibble(0x30); delay_ms(5);
+    lcd_send_nibble(0x20); delay_ms(5);
+
+    lcd_send_cmd(0x28); // 4-bit mode
+    lcd_send_cmd(0x0C); // Display ON
+    lcd_send_cmd(0x01); // Clear Display
+    delay_ms(5);
+}
+
+void lcd_print(char *str) {
+    while (*str) lcd_send_data(*str++);
+}
+
+/* -------------------------------------------------------------------------- */
+/* System Initializers                                                        */
+/* -------------------------------------------------------------------------- */
+
+static void MX_GPIO_Init(void) {
+    __HAL_RCC_GPIOG_CLK_ENABLE();
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin   = GPIO_PIN_13 | GPIO_PIN_14;
+    GPIO_InitStruct.Mode  = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull  = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Main Application                                                           */
+/* -------------------------------------------------------------------------- */
+
+int main(void) {
     HAL_Init();
-   // SystemClock_Config();
+    // SystemClock_Config(); // Use your CubeMX generated clock if needed
     MX_GPIO_Init();
-    HAL_GPIO_WritePin(GPIOG, GPIO_PIN_13, GPIO_PIN_SET);
+    I2C1_Init();
+    lcd_init();
 
-    // ----------------- X-CUBE-AI INIT -----------------
+    lcd_print("System Ready...");
+    delay_ms(1000);
+    lcd_send_cmd(0x01);
+    lcd_print("AI Processing...");
+
+    /* ----------------- AI MODEL CREATION ----------------- */
     ai_error err = ai_deep_create(&deep_model, AI_DEEP_DATA_CONFIG);
     if (err.type != AI_ERROR_NONE) {
         Error_Handler();
@@ -43,12 +151,13 @@ int main(void)
     const ai_network_params params = {
         .activations = {
             .format = AI_BUFFER_FORMAT_U8,
-            .size   = AI_DEEP_DATA_ACTIVATIONS_SIZE,
-            .data   = activations
+            .size = AI_DEEP_DATA_ACTIVATIONS_SIZE,
+            .data = activations
         },
         .params = AI_DEEP_DATA_WEIGHTS(ai_deep_data_weights_get())
     };
 
+    /* ----------------- AI INITIALIZATION ----------------- */
     if (!ai_deep_init(deep_model, &params)) {
         Error_Handler();
     }
@@ -59,100 +168,38 @@ int main(void)
     ai_input[0].data = (ai_handle)test_image_data;
     ai_output[0].data = output_data;
 
-    // ----------------- Inference -----------------
+    /* ----------------- AI INFERENCE ----------------- */
     if (ai_deep_run(deep_model, ai_input, ai_output) != 1) {
         Error_Handler();
     }
 
-    //float prediction = output_data[0];
-    float prediction = ((float)output_data[0]) * 0.00390625f;  // dequantize
+    // Dequantize the output (assuming UINT8 quantization)
+    float prediction = ((float)output_data[0]) * 0.00390625f;
 
-    // ----------------- Output via GPIO -----------------
+    /* ----------------- OUTPUT RESULTS ----------------- */
+    lcd_send_cmd(0x01); // Clear
+    delay_ms(5);
+
     if (prediction > 0.5f) {
-        // Real → PG13 ON, PG14 OFF
-        HAL_GPIO_WritePin(GPIOG, GPIO_PIN_13, GPIO_PIN_SET);
+        // Real Face Detected
+        HAL_GPIO_WritePin(GPIOG, GPIO_PIN_13, GPIO_PIN_SET);   // Green LED
         HAL_GPIO_WritePin(GPIOG, GPIO_PIN_14, GPIO_PIN_RESET);
+        lcd_print("STATUS: REAL");
     } else {
-        // Deepfake → PG14 ON, PG13 OFF
-        HAL_GPIO_WritePin(GPIOG, GPIO_PIN_14, GPIO_PIN_SET);
+        // Deepfake Detected
+        HAL_GPIO_WritePin(GPIOG, GPIO_PIN_14, GPIO_PIN_SET);   // Red LED
         HAL_GPIO_WritePin(GPIOG, GPIO_PIN_13, GPIO_PIN_RESET);
+        lcd_print("STATUS: FAKE");
     }
 
-    // ----------------- Optional Blink -----------------
-//    while (1) {
-//        HAL_Delay(1000);
-//        HAL_GPIO_TogglePin(GPIOG, (prediction > 0.5f) ? GPIO_PIN_14 : GPIO_PIN_13);
-//    }
-}
 
-// ----------------- GPIO Init (PG13 & PG14) -----------------
-static void MX_GPIO_Init(void)
-{
-    __HAL_RCC_GPIOG_CLK_ENABLE();
-
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
-    GPIO_InitStruct.Pin = GPIO_PIN_13 | GPIO_PIN_14;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
-}
-
-// ----------------- Dummy Clock Config (use STM32CubeMX one if needed) -----------------
-void SystemClock_Config(void)
-{
-    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
-    RCC_PeriphCLKInitTypeDef PeriphClkInitStruct = {0};
-
-    /** Configure the main internal regulator output voltage */
-    __HAL_RCC_PWR_CLK_ENABLE();
-    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
-
-    /** Initializes the RCC Oscillators according to the specified parameters */
-    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-    RCC_OscInitStruct.HSIState = RCC_HSE_ON;
-    RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-    RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-    RCC_OscInitStruct.PLL.PLLM = 8;
-    RCC_OscInitStruct.PLL.PLLN = 360;
-    RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-    RCC_OscInitStruct.PLL.PLLQ = 7;
-
-    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    /** Initializes the CPU, AHB and APB buses clocks */
-    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
-                                  | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
-    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
-    RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
-
-    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    /** Configure peripheral clocks if needed */
-    PeriphClkInitStruct.PeriphClockSelection = RCC_PERIPHCLK_I2S;
-    PeriphClkInitStruct.PLLI2S.PLLI2SN = 192;
-    PeriphClkInitStruct.PLLI2S.PLLI2SR = 5;
-    if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInitStruct) != HAL_OK)
-    {
-        Error_Handler();
+    while (1) {
+        HAL_Delay(100);
     }
 }
 
-
-
-// ----------------- Error Handler -----------------
-void Error_Handler(void)
-{
-    // Blink both PG13 and PG14 quickly to indicate error
+/* ----------------- Error Handler ----------------- */
+void Error_Handler(void) {
     while (1) {
         HAL_GPIO_TogglePin(GPIOG, GPIO_PIN_13 | GPIO_PIN_14);
         HAL_Delay(200);
